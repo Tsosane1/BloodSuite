@@ -4,6 +4,32 @@ Version: 1.0.0
 Prepared: April 20, 2026  
 Audience: Developers, testers, maintainers, project supervisors, and system administrators
 
+## Table Of Contents
+
+- [1. Purpose Of This Document](#1-purpose-of-this-document)
+- [2. System Summary](#2-system-summary)
+- [3. Business Goals](#3-business-goals)
+- [4. Current Runtime Topology](#4-current-runtime-topology)
+- [5. High-Level Architecture](#5-high-level-architecture)
+- [6. Repository Structure](#6-repository-structure)
+- [7. Technology Stack](#7-technology-stack)
+- [8. Roles And Access Model](#8-roles-and-access-model)
+- [9. Core Data Model](#9-core-data-model)
+- [10. Frontend Architecture](#10-frontend-architecture)
+- [11. Backend Architecture](#11-backend-architecture)
+- [12. API Reference Summary](#12-api-reference-summary)
+- [13. Forecast Service Architecture](#13-forecast-service-architecture)
+- [14. Detailed Workflow Descriptions](#14-detailed-workflow-descriptions)
+- [15. Real Data Feeding Guide](#15-real-data-feeding-guide)
+- [16. Current Implementation Status](#16-current-implementation-status)
+- [17. Local Setup And Startup](#17-local-setup-and-startup)
+- [18. Development Test Accounts](#18-development-test-accounts)
+- [19. Verification Performed](#19-verification-performed)
+- [20. Known Limitations And Notes](#20-known-limitations-and-notes)
+- [21. Recommended Next Development Steps](#21-recommended-next-development-steps)
+- [22. Primary Source Files For This Document](#22-primary-source-files-for-this-document)
+- [23. Conclusion](#23-conclusion)
+
 ## 1. Purpose Of This Document
 
 This document explains the Blood Suite system end to end as it exists in the current repository. It is intended to be the single clear reference for:
@@ -57,21 +83,52 @@ When running locally, the expected endpoints are:
 
 ## 5. High-Level Architecture
 
+### 5.1 System Architecture Diagram
+
 ```text
-React Frontend
-    |
-    v
-Express Backend API
-    |
-    +--> PostgreSQL
-    |
-    +--> FastAPI Forecast Service
-            |
-            +--> PostgreSQL
-            +--> Saved model artifacts in forecast-service/models
+[Users / Browsers]
+        |
+        v
+[React Frontend :3000]
+        |
+        v
+[Express API :5000] -----------------------> [PostgreSQL :5432]
+        |
+        +----------------------------------> [FastAPI Forecast Service :8001]
+                                                  |
+                                                  +--> [Saved Model Artifacts]
+                                                  |
+                                                  +--> [PostgreSQL :5432]
 ```
 
-### Runtime Interaction Pattern
+This diagram shows the four main runtime layers and their main connections.
+
+### 5.2 Component Responsibility Diagram
+
+```text
+[Frontend]
+  - login and route protection
+  - dashboards and charts
+  - upload and management screens
+
+[Backend API]
+  - authentication and RBAC
+  - inventory, requests, donors, hospitals
+  - notifications and donor outreach
+  - import validation and audit logging
+
+[Forecast Service]
+  - training data preparation
+  - forecast generation
+  - shortage detection
+  - model accuracy reporting
+
+[PostgreSQL]
+  - system record of users, hospitals, donors,
+    inventory, requests, notifications, and imports
+```
+
+### 5.3 Runtime Interaction Pattern
 
 1. The frontend authenticates against the backend using JWT.
 2. The backend validates the token and applies role-based access control.
@@ -80,6 +137,51 @@ Express Backend API
 5. When an admin imports historical demand, the backend inserts request records and triggers model retraining in the forecast service.
 6. When a forecasted shortage is detected, the backend can notify eligible donors through in-app notifications and optional email, SMS, and WhatsApp channels.
 7. Managers consume forecast and analytics data through the frontend.
+
+### 5.4 Forecast And Donor Outreach Workflow Diagram
+
+```text
+[Manager / Hospital User]
+          |
+          v
+[Forecast Reports Page]
+          |
+          v
+[Backend /api/forecast]
+          |
+          v
+[Forecast Service]
+          |
+          v
+[Predicted Demand + Shortage Signal]
+          |
+          v
+[DonorNotificationService]
+          |
+          +--> [In-App Notifications]
+          +--> [Email]
+          +--> [SMS]
+          +--> [WhatsApp]
+```
+
+### 5.5 Historical Data Import And Retraining Diagram
+
+```text
+[Admin Data Import Screen]
+          |
+          v
+[CSV / Excel Upload]
+          |
+          v
+[Validation + Normalization]
+          |
+          v
+[Create Fulfilled Historical Requests]
+          |
+          +--> [Write Import Log]
+          |
+          +--> [Trigger Forecast Retraining]
+```
 
 ## 6. Repository Structure
 
@@ -159,6 +261,28 @@ Important note:
 ## 9. Core Data Model
 
 The current main database entities are described below.
+
+### 9.0 Entity Relationship Overview
+
+```text
+[users]
+  |-- 1:1 --> [donors]
+  |-- 1:1 --> [hospitals]
+  |-- 1:N --> [notifications]
+  |-- 1:N --> [import_logs]
+
+[hospitals]
+  |-- 1:N --> [blood_inventory]
+  |-- 1:N --> [requests]
+
+[donors]
+  |-- 1:N --> [blood_inventory]
+
+[requests]
+  --> provide historical demand input to the forecast service
+```
+
+This overview highlights the operational relationships that matter most for understanding how the application works at runtime.
 
 ### 9.1 `users`
 
@@ -598,6 +722,38 @@ Implementation:
 
 ## 14. Detailed Workflow Descriptions
 
+### 14.0 End-To-End Operational Workflow Diagram
+
+```text
+[User Registers / Logs In]
+          |
+          v
+[Role-Based Access]
+          |
+          +--> [Admin]
+          |        |
+          |        +--> approve hospitals
+          |        +--> import historical demand
+          |
+          +--> [Hospital]
+          |        |
+          |        +--> manage inventory
+          |        +--> create blood requests
+          |        +--> view nearby donors
+          |
+          +--> [Donor]
+          |        |
+          |        +--> manage profile
+          |        +--> record donations
+          |        +--> receive urgent alerts
+          |
+          +--> [Blood Bank Manager]
+                   |
+                   +--> view analytics
+                   +--> review forecasts
+                   +--> act on shortage recommendations
+```
+
 ### 14.1 User Registration And Login
 
 Flow:
@@ -668,6 +824,26 @@ Flow:
 6. Import is logged in `import_logs`.
 7. Forecast retraining is triggered after import.
 
+Workflow diagram:
+
+```text
+[Admin Upload]
+    |
+    v
+[Backend Validation]
+    |
+    +--> reject invalid rows / file structure
+    |
+    v
+[Convert Demand To Fulfilled Requests]
+    |
+    v
+[Write Import Log]
+    |
+    v
+[Trigger Retraining]
+```
+
 Required columns:
 
 - `date`
@@ -695,6 +871,31 @@ Flow:
 4. Model or fallback logic generates predictions.
 5. Forecast service returns predicted demand, bounds, confidence, and stock comparison.
 6. Manager dashboard and forecast pages render that data.
+
+Workflow diagram:
+
+```text
+[Forecast Page]
+    |
+    v
+[Backend Forecast Controller]
+    |
+    v
+[Forecast Service]
+    |
+    +--> load history
+    +--> generate predictions
+    +--> compare against current stock
+    |
+    v
+[Backend Shortage Processing]
+    |
+    +--> recommendations
+    +--> donor outreach
+    |
+    v
+[Rendered Charts + Alerts]
+```
 
 ## 15. Real Data Feeding Guide
 

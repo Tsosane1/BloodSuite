@@ -1,5 +1,6 @@
 const forecastService = require('../services/forecastService');
 const donorNotificationService = require('../services/donorNotificationService');
+const { Hospital } = require('../models');
 const XLSX = require('xlsx');
 
 const getErrorMessage = (error, fallbackMessage = 'Forecast request failed.') => (
@@ -25,7 +26,7 @@ const normalizeAlertsPayload = (payload) => {
   };
 };
 
-const buildAlertFromForecast = (forecast, fallbackBloodType) => {
+const buildAlertFromForecast = (forecast, fallbackBloodType, hospitalContext = null) => {
   const bloodType = forecast?.blood_type || fallbackBloodType;
   const currentStock = Number(forecast?.current_stock || 0);
   const predictedDemand = Number(forecast?.total_predicted_demand || 0);
@@ -50,6 +51,14 @@ const buildAlertFromForecast = (forecast, fallbackBloodType) => {
     confidenceLabel: forecast?.confidence_label || 'medium',
     daysUntilShortage: forecast?.risk_assessment?.days_until_shortage || null,
     recommendedActions: forecast?.recommended_actions || [],
+    hospitalId: hospitalContext?.id || null,
+    hospitalName: hospitalContext?.hospital_name || hospitalContext?.hospitalName || null,
+    location: hospitalContext
+      ? {
+        latitude: hospitalContext.latitude ?? hospitalContext.location?.latitude,
+        longitude: hospitalContext.longitude ?? hospitalContext.location?.longitude,
+      }
+      : null,
   };
 };
 
@@ -60,10 +69,23 @@ const summarizeNotificationResults = (results = []) => ({
   smsSent: results.reduce((total, item) => total + Number(item.smsSent || 0), 0),
   whatsappSent: results.reduce((total, item) => total + Number(item.whatsappSent || 0), 0),
   skippedExisting: results.reduce((total, item) => total + Number(item.skippedExisting || 0), 0),
+  broadcastNotificationsCreated: results.reduce((total, item) => total + Number(item.broadcastNotificationsCreated || 0), 0),
+  broadcastNotificationsSkipped: results.reduce((total, item) => total + Number(item.broadcastNotificationsSkipped || 0), 0),
+  broadcastRecipients: results.reduce((total, item) => total + Number(item.broadcastRecipients || 0), 0),
+  summaryNotificationsCreated: results.filter((item) => item.summaryNotificationId).length,
   results,
 });
 
-const notifyForAlerts = async (alerts) => {
+const getHospitalContextForRequest = async (req) => {
+  if (req.user?.role !== 'hospital') {
+    return null;
+  }
+
+  const hospital = await Hospital.findOne({ where: { user_id: req.user.id } });
+  return hospital ? hospital.toJSON() : null;
+};
+
+const notifyForAlerts = async (alerts, options = {}) => {
   if (!alerts.length) {
     return summarizeNotificationResults([]);
   }
@@ -71,6 +93,9 @@ const notifyForAlerts = async (alerts) => {
   try {
     const results = await donorNotificationService.processShortageAlerts(alerts, {
       cooldownHours: 12,
+      broadcastCooldownHours: 6,
+      actorUserId: options.actorUserId || null,
+      hospitalContext: options.hospitalContext || null,
     });
     return summarizeNotificationResults(results);
   } catch (error) {
@@ -82,6 +107,10 @@ const notifyForAlerts = async (alerts) => {
       smsSent: 0,
       whatsappSent: 0,
       skippedExisting: 0,
+      broadcastNotificationsCreated: 0,
+      broadcastNotificationsSkipped: 0,
+      broadcastRecipients: 0,
+      summaryNotificationsCreated: 0,
       results: [],
       error: getErrorMessage(error, 'Unable to notify donors for forecast shortages.'),
     };
@@ -94,8 +123,12 @@ const getForecast = async (req, res) => {
     const { horizon = '30day' } = req.query;
 
     const forecast = await forecastService.getForecast(bloodType, horizon);
-    const derivedAlert = buildAlertFromForecast(forecast, bloodType);
-    const notifications = await notifyForAlerts(derivedAlert ? [derivedAlert] : []);
+    const hospitalContext = await getHospitalContextForRequest(req);
+    const derivedAlert = buildAlertFromForecast(forecast, bloodType, hospitalContext);
+    const notifications = await notifyForAlerts(derivedAlert ? [derivedAlert] : [], {
+      actorUserId: req.user.id,
+      hospitalContext,
+    });
 
     res.json({
       success: true,
@@ -115,10 +148,14 @@ const getAllForecasts = async (req, res) => {
     const { horizon = '30day' } = req.query;
 
     const forecasts = await forecastService.getAllForecasts(horizon);
+    const hospitalContext = await getHospitalContextForRequest(req);
     const derivedAlerts = (forecasts?.forecasts || [])
-      .map((forecast) => buildAlertFromForecast(forecast, forecast?.blood_type))
+      .map((forecast) => buildAlertFromForecast(forecast, forecast?.blood_type, hospitalContext))
       .filter(Boolean);
-    const notifications = await notifyForAlerts(derivedAlerts);
+    const notifications = await notifyForAlerts(derivedAlerts, {
+      actorUserId: req.user.id,
+      hospitalContext,
+    });
 
     res.json({
       success: true,
@@ -136,7 +173,11 @@ const getAllForecasts = async (req, res) => {
 const getShortageAlerts = async (req, res) => {
   try {
     const payload = normalizeAlertsPayload(await forecastService.getShortageAlerts());
-    const notifications = await notifyForAlerts(payload.alerts);
+    const hospitalContext = await getHospitalContextForRequest(req);
+    const notifications = await notifyForAlerts(payload.alerts, {
+      actorUserId: req.user.id,
+      hospitalContext,
+    });
 
     res.json({
       success: true,
@@ -154,7 +195,11 @@ const getShortageAlerts = async (req, res) => {
 const getRecommendedStock = async (req, res) => {
   try {
     const payload = normalizeAlertsPayload(await forecastService.getShortageAlerts());
-    const notifications = await notifyForAlerts(payload.alerts);
+    const hospitalContext = await getHospitalContextForRequest(req);
+    const notifications = await notifyForAlerts(payload.alerts, {
+      actorUserId: req.user.id,
+      hospitalContext,
+    });
 
     const recommendations = payload.alerts.map((alert) => {
       const bloodType = alert.bloodType || alert.blood_type;
@@ -319,12 +364,26 @@ const triggerDonorNotifications = async (req, res) => {
       });
     }
 
-    const result = await donorNotificationService.sendDonationRequests(
-      bloodType,
-      shortageAmount,
-      null,
-      { cooldownHours: 12, hospitalName }
-    );
+    const hospitalContext = await getHospitalContextForRequest(req);
+    const results = await donorNotificationService.processShortageAlerts([
+      {
+        bloodType,
+        shortage: shortageAmount,
+        severity: Number(shortageAmount) >= 10 ? 'high' : 'medium',
+        hospitalName: hospitalName || hospitalContext?.hospital_name || null,
+        hospitalId: hospitalContext?.id || null,
+        location: hospitalContext
+          ? { latitude: hospitalContext.latitude, longitude: hospitalContext.longitude }
+          : null,
+      },
+    ], {
+      actorUserId: req.user.id,
+      hospitalContext,
+      cooldownHours: 12,
+      broadcastCooldownHours: 6,
+    });
+
+    const result = summarizeNotificationResults(results);
 
     res.json({
       success: true,

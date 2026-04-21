@@ -5,7 +5,7 @@ This directory contains comprehensive documentation for the Blood Suite Smart Bl
 ## Documentation Structure
 
 ### Core Documentation
-- **[FULL_SYSTEM_DOCUMENTATION.md](./FULL_SYSTEM_DOCUMENTATION.md)** - Consolidated end-to-end system documentation aligned to the current implementation
+- **[FULL_SYSTEM_DOCUMENTATION.md](./FULL_SYSTEM_DOCUMENTATION.md)** - Consolidated end-to-end system documentation aligned to the current implementation, including a table of contents and architecture, data model, and workflow diagrams
 - **[Blood_Suite_Full_System_Documentation.docx](./Blood_Suite_Full_System_Documentation.docx)** - Word version of the full system documentation for sharing and printing
 - **[DEVELOPER_GUIDE.md](./DEVELOPER_GUIDE.md)** - Complete developer documentation with setup, architecture, and coding guidelines
 - **[API_REFERENCE.md](./API_REFERENCE.md)** - Detailed API documentation with all endpoints and examples
